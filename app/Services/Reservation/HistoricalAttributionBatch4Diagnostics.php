@@ -58,6 +58,14 @@ final class HistoricalAttributionBatch4Diagnostics
     public const VERIFIED_BATCH3_REVIEWED = 4;
 
     /**
+     * Prior production snapshot of B4-A with B4-C, minus rows that carried a
+     * conflict flag (1,276 - 190). This population also requires an empty
+     * ambiguity list, so a live count may be lower. The comparison is reported.
+     * It does not change classification.
+     */
+    public const VERIFIED_BATCH41_CANDIDATES = 1086;
+
+    /**
      * @return array<string, mixed>
      */
     public function collect(?int $reservationId = null): array
@@ -72,138 +80,41 @@ final class HistoricalAttributionBatch4Diagnostics
     }
 
     /**
+     * Read-only groups of B4-A/B4-C rows that propose one user and carry no
+     * conflict or ambiguity flag. Grouping is not approval.
+     *
+     * @return array<string, mixed>
+     */
+    public function analyzeGroups(): array
+    {
+        if (! Schema::hasTable('reservation_attributions')) {
+            throw new RuntimeException('The reservation_attributions table is missing. This diagnostic does not migrate.');
+        }
+
+        return DB::transaction(function (): array {
+            return $this->groupsFromSnapshot($this->discoverySnapshot());
+        });
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function collectFromSnapshot(?int $focusId = null): array
     {
-        $users = $this->loadUsers();
-        $registryPlates = $this->loadRegistryPlates();
-        $vehicleUsers = $this->loadVehicleUsers();
-        $audits = $this->loadAudits();
-        $rows = $this->loadReservations();
-
-        $trustedEmail = [];
-        $trustedPlate = [];
-        $batch3Email = [];
-        $reviewedEmail = [];
-        $batch3Plate = [];
-
-        $live = [
-            'historical' => 0,
-            'attributed' => 0,
-            'unattributed' => 0,
-            'batch1_active' => 0,
-            'batch2_active' => 0,
-            'batch3_active' => 0,
-            'batch3_regular_active' => 0,
-            'batch3_reviewed_active' => 0,
-            'other_active' => 0,
-        ];
-        $reference = [
-            'post_cutoff' => 0,
-            'post_cutoff_user_linked' => 0,
-            'post_cutoff_guest' => 0,
-            'created_at_null' => 0,
-        ];
-        $inconsistent = [
-            'unattributed_with_active_audit' => [],
-            'unattributed_with_closed_audit' => [],
-            'attributed_without_active_audit' => [],
-            'user_id_disagrees_with_active_audit' => [],
-            'active_audit_outside_cohort' => [],
-        ];
-
-        foreach ($audits as $reservationId => $auditRows) {
-            if (! isset($rows[$reservationId])) {
-                foreach ($auditRows as $audit) {
-                    if ($audit['active']) {
-                        $inconsistent['active_audit_outside_cohort'][] = $reservationId;
-                        break;
-                    }
-                }
-            }
-        }
-
-        foreach ($rows as $id => $row) {
-            if (! $row['historical']) {
-                if ($row['created_at'] === null) {
-                    $reference['created_at_null']++;
-                } else {
-                    $reference['post_cutoff']++;
-                    if ($row['user_id'] === null) {
-                        $reference['post_cutoff_guest']++;
-                    } else {
-                        $reference['post_cutoff_user_linked']++;
-                    }
-                }
-                if ($this->activeAudit($audits[$id] ?? []) !== null) {
-                    $inconsistent['active_audit_outside_cohort'][] = $id;
-                }
-
-                continue;
-            }
-
-            $live['historical']++;
-            $active = $this->activeAudit($audits[$id] ?? []);
-            if ($row['user_id'] === null) {
-                $live['unattributed']++;
-            } else {
-                $live['attributed']++;
-            }
-
-            if ($active === null) {
-                if ($row['user_id'] !== null) {
-                    $inconsistent['attributed_without_active_audit'][] = $id;
-                } elseif (($audits[$id] ?? []) !== []) {
-                    $inconsistent['unattributed_with_closed_audit'][] = $id;
-                }
-
-                continue;
-            }
-
-            if ($active['family'] === 'batch1') {
-                $live['batch1_active']++;
-            } elseif ($active['family'] === 'batch2') {
-                $live['batch2_active']++;
-            } elseif ($active['family'] === 'batch3' || $active['family'] === 'batch3_reviewed') {
-                $live['batch3_active']++;
-                if ($active['family'] === 'batch3_reviewed') {
-                    $live['batch3_reviewed_active']++;
-                } else {
-                    $live['batch3_regular_active']++;
-                }
-            } else {
-                $live['other_active']++;
-            }
-
-            if ($row['user_id'] === null) {
-                $inconsistent['unattributed_with_active_audit'][] = $id;
-
-                continue;
-            }
-            if ($row['user_id'] !== $active['agency']) {
-                $inconsistent['user_id_disagrees_with_active_audit'][] = $id;
-
-                continue;
-            }
-
-            if ($row['email'] !== '') {
-                if ($active['family'] === 'batch1' || $active['family'] === 'batch2') {
-                    $trustedEmail[$row['email']][$active['agency']][$id] = $active['family'];
-                } elseif ($active['family'] === 'batch3') {
-                    $batch3Email[$row['email']][$active['agency']][$id] = true;
-                } elseif ($active['family'] === 'batch3_reviewed') {
-                    $reviewedEmail[$row['email']][$active['agency']][$id] = true;
-                }
-            }
-            if ($row['plate'] !== '') {
-                if ($active['family'] === 'batch1' || $active['family'] === 'batch2') {
-                    $trustedPlate[$row['plate']][$active['agency']][$id] = $active['family'];
-                } elseif ($active['family'] === 'batch3' || $active['family'] === 'batch3_reviewed') {
-                    $batch3Plate[$row['plate']][$active['agency']][$id] = true;
-                }
-            }
-        }
+        $snapshot = $this->discoverySnapshot();
+        $users = $snapshot['users'];
+        $registryPlates = $snapshot['registryPlates'];
+        $vehicleUsers = $snapshot['vehicleUsers'];
+        $audits = $snapshot['audits'];
+        $rows = $snapshot['rows'];
+        $trustedEmail = $snapshot['trustedEmail'];
+        $trustedPlate = $snapshot['trustedPlate'];
+        $batch3Email = $snapshot['batch3Email'];
+        $reviewedEmail = $snapshot['reviewedEmail'];
+        $batch3Plate = $snapshot['batch3Plate'];
+        $live = $snapshot['live'];
+        $reference = $snapshot['reference'];
+        $inconsistent = $snapshot['inconsistent'];
 
         $quality = $this->emptyQuality();
         $categories = [
@@ -755,6 +666,493 @@ final class HistoricalAttributionBatch4Diagnostics
         }
 
         return $packed;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function discoverySnapshot(): array
+    {
+        $users = $this->loadUsers();
+        $registryPlates = $this->loadRegistryPlates();
+        $vehicleUsers = $this->loadVehicleUsers();
+        $audits = $this->loadAudits();
+        $rows = $this->loadReservations();
+
+        $trustedEmail = [];
+        $trustedPlate = [];
+        $batch3Email = [];
+        $reviewedEmail = [];
+        $batch3Plate = [];
+
+        $live = [
+            'historical' => 0,
+            'attributed' => 0,
+            'unattributed' => 0,
+            'batch1_active' => 0,
+            'batch2_active' => 0,
+            'batch3_active' => 0,
+            'batch3_regular_active' => 0,
+            'batch3_reviewed_active' => 0,
+            'other_active' => 0,
+        ];
+        $reference = [
+            'post_cutoff' => 0,
+            'post_cutoff_user_linked' => 0,
+            'post_cutoff_guest' => 0,
+            'created_at_null' => 0,
+        ];
+        $inconsistent = [
+            'unattributed_with_active_audit' => [],
+            'unattributed_with_closed_audit' => [],
+            'attributed_without_active_audit' => [],
+            'user_id_disagrees_with_active_audit' => [],
+            'active_audit_outside_cohort' => [],
+        ];
+
+        foreach ($audits as $reservationId => $auditRows) {
+            if (! isset($rows[$reservationId])) {
+                foreach ($auditRows as $audit) {
+                    if ($audit['active']) {
+                        $inconsistent['active_audit_outside_cohort'][] = $reservationId;
+                        break;
+                    }
+                }
+            }
+        }
+
+        foreach ($rows as $id => $row) {
+            if (! $row['historical']) {
+                if ($row['created_at'] === null) {
+                    $reference['created_at_null']++;
+                } else {
+                    $reference['post_cutoff']++;
+                    if ($row['user_id'] === null) {
+                        $reference['post_cutoff_guest']++;
+                    } else {
+                        $reference['post_cutoff_user_linked']++;
+                    }
+                }
+                if ($this->activeAudit($audits[$id] ?? []) !== null) {
+                    $inconsistent['active_audit_outside_cohort'][] = $id;
+                }
+
+                continue;
+            }
+
+            $live['historical']++;
+            $active = $this->activeAudit($audits[$id] ?? []);
+            if ($row['user_id'] === null) {
+                $live['unattributed']++;
+            } else {
+                $live['attributed']++;
+            }
+
+            if ($active === null) {
+                if ($row['user_id'] !== null) {
+                    $inconsistent['attributed_without_active_audit'][] = $id;
+                } elseif (($audits[$id] ?? []) !== []) {
+                    $inconsistent['unattributed_with_closed_audit'][] = $id;
+                }
+
+                continue;
+            }
+
+            if ($active['family'] === 'batch1') {
+                $live['batch1_active']++;
+            } elseif ($active['family'] === 'batch2') {
+                $live['batch2_active']++;
+            } elseif ($active['family'] === 'batch3' || $active['family'] === 'batch3_reviewed') {
+                $live['batch3_active']++;
+                if ($active['family'] === 'batch3_reviewed') {
+                    $live['batch3_reviewed_active']++;
+                } else {
+                    $live['batch3_regular_active']++;
+                }
+            } else {
+                $live['other_active']++;
+            }
+
+            if ($row['user_id'] === null) {
+                $inconsistent['unattributed_with_active_audit'][] = $id;
+
+                continue;
+            }
+            if ($row['user_id'] !== $active['agency']) {
+                $inconsistent['user_id_disagrees_with_active_audit'][] = $id;
+
+                continue;
+            }
+
+            if ($row['email'] !== '') {
+                if ($active['family'] === 'batch1' || $active['family'] === 'batch2') {
+                    $trustedEmail[$row['email']][$active['agency']][$id] = $active['family'];
+                } elseif ($active['family'] === 'batch3') {
+                    $batch3Email[$row['email']][$active['agency']][$id] = true;
+                } elseif ($active['family'] === 'batch3_reviewed') {
+                    $reviewedEmail[$row['email']][$active['agency']][$id] = true;
+                }
+            }
+            if ($row['plate'] !== '') {
+                if ($active['family'] === 'batch1' || $active['family'] === 'batch2') {
+                    $trustedPlate[$row['plate']][$active['agency']][$id] = $active['family'];
+                } elseif ($active['family'] === 'batch3' || $active['family'] === 'batch3_reviewed') {
+                    $batch3Plate[$row['plate']][$active['agency']][$id] = true;
+                }
+            }
+        }
+
+        return [
+            'users' => $users,
+            'registryPlates' => $registryPlates,
+            'vehicleUsers' => $vehicleUsers,
+            'audits' => $audits,
+            'rows' => $rows,
+            'trustedEmail' => $trustedEmail,
+            'trustedPlate' => $trustedPlate,
+            'batch3Email' => $batch3Email,
+            'reviewedEmail' => $reviewedEmail,
+            'batch3Plate' => $batch3Plate,
+            'live' => $live,
+            'reference' => $reference,
+            'inconsistent' => $inconsistent,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $snapshot
+     * @return array<string, mixed>
+     */
+    private function groupsFromSnapshot(array $snapshot): array
+    {
+        $users = $snapshot['users'];
+        $registryPlates = $snapshot['registryPlates'];
+        $rows = $snapshot['rows'];
+        $audits = $snapshot['audits'];
+        $uncertainEmail = $this->uncertainEmailCounts($rows);
+        $funnel = [
+            'ac_both' => 0,
+            'same_user' => 0,
+            'different_user' => 0,
+            'same_user_conflict' => 0,
+            'same_user_no_conflict' => 0,
+            'excluded_ambiguity_only' => 0,
+            'ambiguity_flags' => [],
+        ];
+        $grouped = [];
+
+        foreach ($rows as $id => $row) {
+            if (! $row['historical'] || $row['user_id'] !== null || ($audits[$id] ?? []) !== []) {
+                continue;
+            }
+            $decision = $this->decide(
+                $row,
+                $users,
+                $registryPlates,
+                $snapshot['vehicleUsers'],
+                $snapshot['trustedEmail'],
+                $snapshot['trustedPlate'],
+                $snapshot['batch3Email'],
+                $snapshot['reviewedEmail'],
+                $uncertainEmail
+            );
+            if (! isset($decision['proposals']['b4a'], $decision['proposals']['b4c'])) {
+                continue;
+            }
+            $funnel['ac_both']++;
+            $userId = (int) $decision['proposals']['b4a'];
+            if ($userId !== (int) $decision['proposals']['b4c']) {
+                $funnel['different_user']++;
+
+                continue;
+            }
+            $funnel['same_user']++;
+            if ($decision['sample']['conflicting'] !== []) {
+                $funnel['same_user_conflict']++;
+
+                continue;
+            }
+            $funnel['same_user_no_conflict']++;
+            if ($decision['sample']['ambiguity'] !== []) {
+                $funnel['excluded_ambiguity_only']++;
+                foreach ($decision['sample']['ambiguity'] as $flag) {
+                    $funnel['ambiguity_flags'][$flag] = ($funnel['ambiguity_flags'][$flag] ?? 0) + 1;
+                }
+
+                continue;
+            }
+
+            $name = (string) $row['name'];
+            $key = $userId."\0".$name;
+            if (! isset($grouped[$key])) {
+                $grouped[$key] = [
+                    'proposed_user_id' => $userId,
+                    'registered_name' => (string) ($users['by_id'][$userId]['name'] ?? ''),
+                    'historical_name' => $name,
+                    'reservations' => 0,
+                    'emails' => [],
+                    'plates' => [],
+                    'exclusive_registry_plate' => 0,
+                    'without_exclusive_registry_plate' => 0,
+                    'supporting' => [],
+                    'provenance' => [],
+                    'warnings' => [],
+                    'earliest_created_at' => null,
+                    'latest_created_at' => null,
+                    'statuses' => [],
+                ];
+            }
+            $owners = $row['plate'] === '' ? [] : ($registryPlates[$row['plate']] ?? []);
+            if ($owners === [$userId]) {
+                $grouped[$key]['exclusive_registry_plate']++;
+            } else {
+                $grouped[$key]['without_exclusive_registry_plate']++;
+            }
+            if (count($owners) > 1) {
+                $grouped[$key]['warnings']['registry_plate_shared'] = true;
+            }
+            $grouped[$key]['reservations']++;
+            if ($row['email'] !== '') {
+                $grouped[$key]['emails'][$row['email']] = true;
+            }
+            if ($row['plate'] !== '') {
+                $grouped[$key]['plates'][$row['plate']] = true;
+            }
+            foreach ($decision['sample']['supporting'] as $token) {
+                $grouped[$key]['supporting'][$token] = true;
+            }
+            foreach ($decision['sample']['anchor_provenance'] as $token) {
+                $grouped[$key]['provenance'][$token] = true;
+            }
+            $createdAt = $row['created_at'];
+            if (is_string($createdAt) && $createdAt !== '') {
+                if ($grouped[$key]['earliest_created_at'] === null || $createdAt < $grouped[$key]['earliest_created_at']) {
+                    $grouped[$key]['earliest_created_at'] = $createdAt;
+                }
+                if ($grouped[$key]['latest_created_at'] === null || $createdAt > $grouped[$key]['latest_created_at']) {
+                    $grouped[$key]['latest_created_at'] = $createdAt;
+                }
+            }
+            $status = $row['status'] === '' ? '(empty)' : (string) $row['status'];
+            $grouped[$key]['statuses'][$status] = true;
+        }
+
+        $groups = [];
+        foreach ($grouped as $group) {
+            $emails = count($group['emails']);
+            $plates = count($group['plates']);
+            $warnings = array_keys($group['warnings']);
+            sort($warnings, SORT_STRING);
+            $supporting = array_keys($group['supporting']);
+            sort($supporting, SORT_STRING);
+            $provenance = array_keys($group['provenance']);
+            sort($provenance, SORT_STRING);
+            $statuses = array_keys($group['statuses']);
+            sort($statuses, SORT_STRING);
+            $groups[] = [
+                'proposed_user_id' => $group['proposed_user_id'],
+                'registered_name_redacted' => self::redactReviewText($group['registered_name']),
+                'historical_name' => $group['historical_name'],
+                'historical_name_redacted' => self::redactReviewText($group['historical_name']),
+                'reservations' => $group['reservations'],
+                'distinct_emails' => $emails,
+                'distinct_plates' => $plates,
+                'exclusive_registry_plate' => $group['exclusive_registry_plate'],
+                'without_exclusive_registry_plate' => $group['without_exclusive_registry_plate'],
+                'supporting' => $supporting,
+                'provenance' => $provenance,
+                'warnings' => $warnings,
+                'earliest_created_at' => $group['earliest_created_at'] ?? '',
+                'latest_created_at' => $group['latest_created_at'] ?? '',
+                'statuses' => $statuses,
+                'multiple_emails' => $emails > 1,
+                'multiple_plates' => $plates > 1,
+                'needs_review' => $warnings !== [],
+                'consistent_single_agency' => true,
+                'shared_historical_name' => false,
+            ];
+        }
+
+        usort($groups, static function (array $left, array $right): int {
+            if ($left['reservations'] !== $right['reservations']) {
+                return $right['reservations'] <=> $left['reservations'];
+            }
+            if ($left['proposed_user_id'] !== $right['proposed_user_id']) {
+                return $left['proposed_user_id'] <=> $right['proposed_user_id'];
+            }
+
+            return $left['historical_name'] <=> $right['historical_name'];
+        });
+
+        $nameUsers = [];
+        foreach ($groups as $index => $group) {
+            $groups[$index]['group_id'] = 'g'.($index + 1);
+            $nameUsers[$group['historical_name']][$group['proposed_user_id']] = true;
+        }
+        $sharedNames = 0;
+        $sharedGroups = 0;
+        $sharedReservations = 0;
+        foreach ($groups as $index => $group) {
+            if (count($nameUsers[$group['historical_name']]) < 2) {
+                continue;
+            }
+            $groups[$index]['shared_historical_name'] = true;
+            $sharedGroups++;
+            $sharedReservations += $group['reservations'];
+        }
+        foreach ($nameUsers as $userIds) {
+            if (count($userIds) > 1) {
+                $sharedNames++;
+            }
+        }
+
+        ksort($funnel['ambiguity_flags']);
+        $candidates = count($rows) === 0 ? 0 : array_sum(array_column($groups, 'reservations'));
+        $sizes = [
+            '1' => ['groups' => 0, 'reservations' => 0],
+            '2_4' => ['groups' => 0, 'reservations' => 0],
+            '5_9' => ['groups' => 0, 'reservations' => 0],
+            '10_plus' => ['groups' => 0, 'reservations' => 0],
+        ];
+        $distinctions = [
+            'multiple_emails_groups' => 0,
+            'multiple_emails_reservations' => 0,
+            'multiple_plates_groups' => 0,
+            'multiple_plates_reservations' => 0,
+            'review_warning_groups' => 0,
+            'review_warning_reservations' => 0,
+            'consistent_groups' => 0,
+            'consistent_reservations' => 0,
+        ];
+        $byUser = [];
+        foreach ($groups as $group) {
+            $bucket = $this->groupSizeBucket($group['reservations']);
+            $sizes[$bucket]['groups']++;
+            $sizes[$bucket]['reservations'] += $group['reservations'];
+            $byUser[$group['proposed_user_id']]['reservations'] = ($byUser[$group['proposed_user_id']]['reservations'] ?? 0) + $group['reservations'];
+            $byUser[$group['proposed_user_id']]['groups'] = ($byUser[$group['proposed_user_id']]['groups'] ?? 0) + 1;
+            foreach ([
+                'multiple_emails' => 'multiple_emails',
+                'multiple_plates' => 'multiple_plates',
+                'needs_review' => 'review_warning',
+                'consistent_single_agency' => 'consistent',
+            ] as $flag => $prefix) {
+                if (! $group[$flag]) {
+                    continue;
+                }
+                $distinctions[$prefix.'_groups']++;
+                $distinctions[$prefix.'_reservations'] += $group['reservations'];
+            }
+        }
+        $sizeGroups = $sizes['1']['groups'] + $sizes['2_4']['groups'] + $sizes['5_9']['groups'] + $sizes['10_plus']['groups'];
+        $sizeReservations = $sizes['1']['reservations'] + $sizes['2_4']['reservations'] + $sizes['5_9']['reservations'] + $sizes['10_plus']['reservations'];
+        $userRows = [];
+        foreach ($byUser as $userId => $totals) {
+            $userRows[] = [
+                'proposed_user_id' => $userId,
+                'reservations' => $totals['reservations'],
+                'groups' => $totals['groups'],
+            ];
+        }
+        usort($userRows, static function (array $left, array $right): int {
+            if ($left['reservations'] !== $right['reservations']) {
+                return $right['reservations'] <=> $left['reservations'];
+            }
+
+            return $left['proposed_user_id'] <=> $right['proposed_user_id'];
+        });
+
+        $topGroups = [];
+        foreach (array_slice($groups, 0, 20) as $group) {
+            $topGroups[] = [
+                'group_id' => $group['group_id'],
+                'proposed_user_id' => $group['proposed_user_id'],
+                'reservations' => $group['reservations'],
+            ];
+        }
+        $topUsers = [];
+        foreach (array_slice($userRows, 0, 20) as $user) {
+            $topUsers[] = [
+                'proposed_user_id' => $user['proposed_user_id'],
+                'reservations' => $user['reservations'],
+            ];
+        }
+
+        return [
+            'read_only' => true,
+            'expected_candidates' => self::VERIFIED_BATCH41_CANDIDATES,
+            'population' => [
+                'candidates' => $candidates,
+                'ac_both' => $funnel['ac_both'],
+                'same_user' => $funnel['same_user'],
+                'different_user' => $funnel['different_user'],
+                'same_user_conflict' => $funnel['same_user_conflict'],
+                'same_user_no_conflict' => $funnel['same_user_no_conflict'],
+                'excluded_ambiguity_only' => $funnel['excluded_ambiguity_only'],
+                'ambiguity_flags' => $funnel['ambiguity_flags'],
+                'matches_expected' => $candidates === self::VERIFIED_BATCH41_CANDIDATES,
+                'ambiguity_explains_gap_from_no_conflict' => $candidates + $funnel['excluded_ambiguity_only'] === $funnel['same_user_no_conflict'],
+            ],
+            'concentration' => [
+                'reservations' => $candidates,
+                'users' => count($byUser),
+                'names' => count($nameUsers),
+                'groups' => count($groups),
+                'sizes' => $sizes,
+                'sizes_reconcile' => $sizeGroups === count($groups) && $sizeReservations === $candidates,
+            ],
+            'distinctions' => $distinctions + [
+                'shared_name_values' => $sharedNames,
+                'shared_name_groups' => $sharedGroups,
+                'shared_name_reservations' => $sharedReservations,
+            ],
+            'top_groups' => $topGroups,
+            'top_users' => $topUsers,
+            'users' => $userRows,
+            'groups' => $groups,
+        ];
+    }
+
+    private function groupSizeBucket(int $reservations): string
+    {
+        if ($reservations <= 1) {
+            return '1';
+        }
+        if ($reservations <= 4) {
+            return '2_4';
+        }
+        if ($reservations <= 9) {
+            return '5_9';
+        }
+
+        return '10_plus';
+    }
+
+    /**
+     * Redact contact and identifier text embedded in a review name.
+     * A name column is not assumed to be free of personal data.
+     */
+    public static function redactReviewText(string $value): string
+    {
+        $value = preg_replace('/[^\s@]+@[^\s@]+\.[^\s@]+/u', '[email]', $value) ?? $value;
+
+        return preg_replace_callback(
+            '/(?<![\p{L}\p{N}])\+?\d(?:[\s().\/-]*\d){5,}(?![\p{L}\p{N}])/u',
+            static function (array $match): string {
+                $token = $match[0];
+                $digits = preg_replace('/\D+/', '', $token) ?? '';
+                if (strlen($digits) < 6) {
+                    return $token;
+                }
+                $bare = ltrim($token, '+');
+                if ($bare !== '' && preg_match('/^\d+$/', $bare) === 1) {
+                    return '[number]';
+                }
+
+                return '[phone]';
+            },
+            $value
+        ) ?? $value;
     }
 
     /**

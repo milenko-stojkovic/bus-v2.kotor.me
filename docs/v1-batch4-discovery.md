@@ -159,6 +159,16 @@ In Plesk Laravel Toolkit, run that same Artisan command with no arguments for th
 
 The directory must already exist. The file must not. The command does not create the directory and does not overwrite a file.
 
+## Batch 4.1 candidate groups
+
+`reservations:diagnose-v1-batch41-groups` is a separate read-only command. It calls the same classifier. It does not change B4-A through B4-E, and it does not approve or attribute anything.
+
+A row is in the review population only when it is historical, `user_id` is null, no attribution audit exists, B4-A and B4-C both propose the same user, and that decision has no conflict flag and no ambiguity flag. The prior snapshot's 1,086 is B4-A/B4-C minus conflict flags, before the ambiguity exclusion. The command prints both counts. A difference does not change the classifier.
+
+Groups are one registered user plus one canonical reservation name. The console prints ids and counts. An optional private CSV, created with the same outside-repository exclusive-file rules, adds redacted names for manual review. Email addresses, phone numbers, and digit runs of six or more inside a name are redacted. Raw reservation emails are not written. There is no reservation-level export.
+
+A shared registry plate is reported as `registry_plate_shared`. That observation is not a new match rule and does not remove the row. Different emails or plates inside a group are reported and are not an automatic rejection.
+
 ## Limitations
 
 - This profile was not executed against production. The verified totals above are the owner's last snapshot, not a new measurement.
@@ -169,3 +179,6 @@ The directory must already exist. The file must not. The command does not create
 - `free_reservation_request_id` is only counted. A request that itself stores a user id is not followed.
 - The console and CSV are samples. They are not the full unattributed population.
 - SQLite tests do not establish MariaDB's REPEATABLE READ behavior.
+- Batch 4.1 groups were not executed against production. The 1,086 figure is the prior snapshot, not a new measurement.
+- B4-A binds a candidate email to the one `users.email` of the proposed user, so one agency/name group does not collect several contact emails under the current user table.
+- The same canonical reservation name produces one alias. Two registered users who share that alias are `alias_ambiguous` and are not B4-C, so the group report does not split that name across agencies.
