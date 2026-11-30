@@ -181,6 +181,20 @@ The destination must be an empty directory outside the repository and outside `p
 
 A CSV cell whose database text begins with `=`, `+`, `-`, `@`, a tab, or a carriage return is prefixed with an apostrophe. Spreadsheet programs treat that apostrophe as a text marker and do not display it. The group key is still the hash of the canonical name, without the apostrophe. Ordinary names are not prefixed.
 
+## Batch 4.1a controlled attribution
+
+The attribution commands do not change Batch 4 discovery. They accept only an explicit owner decision for one frozen package. The production command requires the manifest hash `22eb415db5cd8e889442c39dd69bb27437ef359dc8ef408181a410b3b5f60b9c` and the decision hash `0a7d5e063aefd2d7eec0fe65e90a79da90a9f2b1c0e3d760166577a9a5a9069f`. The decision file is `batch41a_owner_scope_decision` with status `approved_for_controlled_attribution_workflow_not_execution`. Its manifest hash is `source_package.manifest_sha256`. Approved and deferred groups are objects with `group_key`, `proposed_user_id`, and `reservation_ids`. A deferred group also has `reason`. That status does not authorize a database write. The deferred groups are frozen candidates the owner held back, and every one of them belongs to user 60. They are not the Batch 4.1b groups in `exclusion-summary.json`. Approval writes an artifact and a `.sha256` sidecar outside the package. It does not write the database.
+
+```text
+reservations:approve-v1-batch41a --package=/path --decision=/path/decision.json --confirm=APPROVE-V1-BATCH-41A --admin-id=ID --out=/path/approval.json
+reservations:apply-v1-batch41a /path/approval.json --report=/path/report.csv
+reservations:apply-v1-batch41a /path/approval.json --report=/path/report.csv --execute --confirm=APPLY-V1-BATCH-41A --admin-id=ID --limit=50
+reservations:apply-v1-batch41a /path/approval.json --report=/path/report.csv --rollback --execute --confirm=ROLLBACK-V1-BATCH-41A --admin-id=ID --limit=50
+reservations:reconcile-v1-batch41a /path/approval.json
+```
+
+A normal apply is a preflight. `--execute` is required before any attribution or reversal, and each invocation writes at most 50 rows. Evidence is `v1-phase2-batch41a:registered_email_alias_same_user` plus the approved group key. Rollback reverses only that evidence. Batch 1, Batch 2, and Batch 3 audits are not reversed.
+
 ```text
 reservations:prepare-v1-batch41a --out=/path/outside/the/repository/v1-batch41a
 ```
@@ -195,6 +209,7 @@ reservations:prepare-v1-batch41a --out=/path/outside/the/repository/v1-batch41a
 - `free_reservation_request_id` is only counted. A request that itself stores a user id is not followed.
 - The console and CSV are samples. They are not the full unattributed population.
 - SQLite tests do not establish MariaDB's REPEATABLE READ behavior.
+- Batch 4.1a execution locks the reservation, its audit rows, the proposed agency, and that agency's existing vehicles. It does not lock other users or vehicle rows that do not exist yet. After the classification snapshot starts, another user's name or email can create or remove an alias collision, and a newly inserted vehicle can change plate sharing. This attempt does not see those commits. The implementation does not claim they are serialized. The next attempt uses a new snapshot.
 - Batch 4.1 groups were not executed against production. The 1,086 figure is the prior snapshot, not a new measurement.
 - B4-A binds a candidate email to the one `users.email` of the proposed user, so one agency/name group does not collect several contact emails under the current user table.
 - The same canonical reservation name produces one alias. Two registered users who share that alias are `alias_ambiguous` and are not B4-C, so the group report does not split that name across agencies.
