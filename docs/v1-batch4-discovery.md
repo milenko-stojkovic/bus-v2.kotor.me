@@ -169,6 +169,22 @@ Groups are one registered user plus one canonical reservation name. The console 
 
 A shared registry plate is reported as `registry_plate_shared`. That observation is not a new match rule and does not remove the row. Different emails or plates inside a group are reported and are not an automatic rejection.
 
+## Batch 4.1a frozen package
+
+`reservations:prepare-v1-batch41a` freezes the warning-free Batch 4.1 groups for later human review. It uses the same classifier and the same grouping. It does not approve a group, attribute a reservation, or write a database row.
+
+A group is included only when every reservation in that group has no review warning. One warned reservation defers the whole group to Batch 4.1b. Deferred groups are described in `exclusion-summary.json` and are not rows in `candidates.csv`.
+
+The group key is `sha256` of `v1-batch41a`, the proposed user id, and the canonical historical name, separated by newlines. It is not a display id such as `g1`, and it is not derived from redacted text. The prior snapshot of 80 groups and 444 reservations is compared in the manifest. A difference is reported and does not change which rows were selected.
+
+The destination must be an empty directory outside the repository and outside `public`. The path is resolved with `realpath` before any file is created, so a symlink or `..` segment that lands inside the repository or `public` is rejected. Files are created exclusively with mode `0600` on systems that honor Unix permissions. A failed write deletes only the files that attempt created after they were opened. It does not delete a file that exclusive creation refused to replace.
+
+A CSV cell whose database text begins with `=`, `+`, `-`, `@`, a tab, or a carriage return is prefixed with an apostrophe. Spreadsheet programs treat that apostrophe as a text marker and do not display it. The group key is still the hash of the canonical name, without the apostrophe. Ordinary names are not prefixed.
+
+```text
+reservations:prepare-v1-batch41a --out=/path/outside/the/repository/v1-batch41a
+```
+
 ## Limitations
 
 - This profile was not executed against production. The verified totals above are the owner's last snapshot, not a new measurement.

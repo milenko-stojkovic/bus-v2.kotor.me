@@ -65,6 +65,25 @@ final class HistoricalAttributionBatch4Diagnostics
      */
     public const VERIFIED_BATCH41_CANDIDATES = 1086;
 
+    /** Prior production snapshot of Batch 4.1 groups. Not a selection limit. */
+    public const VERIFIED_BATCH41_GROUPS = 98;
+
+    public const VERIFIED_BATCH41A_GROUPS = 80;
+
+    public const VERIFIED_BATCH41A_RESERVATIONS = 444;
+
+    public const VERIFIED_BATCH41B_GROUPS = 18;
+
+    public const VERIFIED_BATCH41B_RESERVATIONS = 642;
+
+    public const BATCH41A_ID = 'v1-batch41a';
+
+    /**
+     * Identity of this freeze. It does not change B4-A through B4-E.
+     * The group key is sha256 of this prefix, the user id, and the canonical name.
+     */
+    public const BATCH41A_ALGORITHM = 'v1-batch41a:warning_free_same_user_b4a_b4c:1';
+
     /**
      * @return array<string, mixed>
      */
@@ -94,6 +113,39 @@ final class HistoricalAttributionBatch4Diagnostics
         return DB::transaction(function (): array {
             return $this->groupsFromSnapshot($this->discoverySnapshot());
         });
+    }
+
+    /**
+     * One snapshot of the Batch 4.1 groups, including the reservation rows that
+     * formed each group. This is not approval and it does not write.
+     *
+     * @return array<string, mixed>
+     */
+    public function selectionForBatch41a(): array
+    {
+        if (! Schema::hasTable('reservation_attributions')) {
+            throw new RuntimeException('The reservation_attributions table is missing. This diagnostic does not migrate.');
+        }
+
+        return DB::transaction(function (): array {
+            $snapshot = $this->discoverySnapshot();
+
+            return [
+                'read_only' => true,
+                'cohort_cutoff' => ReservationOrigin::IMPORTED_BEFORE,
+                'live' => $snapshot['live'],
+                'analysis' => $this->groupsFromSnapshot($snapshot, true),
+            ];
+        });
+    }
+
+    /**
+     * Stable identity from the canonical user id and historical name.
+     * Redacted display text is not an input.
+     */
+    public static function batch41GroupKey(int $userId, string $canonicalName): string
+    {
+        return hash('sha256', self::BATCH41A_ID."\n".$userId."\n".$canonicalName);
     }
 
     /**
@@ -823,7 +875,7 @@ final class HistoricalAttributionBatch4Diagnostics
      * @param  array<string, mixed>  $snapshot
      * @return array<string, mixed>
      */
-    private function groupsFromSnapshot(array $snapshot): array
+    private function groupsFromSnapshot(array $snapshot, bool $withMembers = false): array
     {
         $users = $snapshot['users'];
         $registryPlates = $snapshot['registryPlates'];
@@ -900,6 +952,7 @@ final class HistoricalAttributionBatch4Diagnostics
                     'earliest_created_at' => null,
                     'latest_created_at' => null,
                     'statuses' => [],
+                    'members' => [],
                 ];
             }
             $owners = $row['plate'] === '' ? [] : ($registryPlates[$row['plate']] ?? []);
@@ -935,6 +988,19 @@ final class HistoricalAttributionBatch4Diagnostics
             }
             $status = $row['status'] === '' ? '(empty)' : (string) $row['status'];
             $grouped[$key]['statuses'][$status] = true;
+            $grouped[$key]['members'][] = [
+                'reservation_id' => (int) $id,
+                'proposed_user_id' => $userId,
+                'historical_cohort' => $row['historical'] === true,
+                'name_differs_from_registered_user' => $name !== (string) ($users['by_id'][$userId]['name'] ?? ''),
+                'email_owner_match' => true,
+                'alias_match' => in_array('users.name_variation', $decision['sample']['supporting'], true),
+                'registry_plate_support' => $owners === [$userId] ? 'exclusive' : 'not_exclusive',
+                'supporting' => $decision['sample']['supporting'],
+                'provenance' => $decision['sample']['anchor_provenance'],
+                'conflicts' => $decision['sample']['conflicting'],
+                'ambiguity' => $decision['sample']['ambiguity'],
+            ];
         }
 
         $groups = [];
@@ -971,6 +1037,9 @@ final class HistoricalAttributionBatch4Diagnostics
                 'consistent_single_agency' => true,
                 'shared_historical_name' => false,
             ];
+            if ($withMembers) {
+                $groups[array_key_last($groups)]['members'] = $group['members'];
+            }
         }
 
         usort($groups, static function (array $left, array $right): int {
